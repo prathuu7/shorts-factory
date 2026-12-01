@@ -18,10 +18,12 @@ for _stream in (sys.stdout, sys.stderr):
         pass
 
 
-def _ensure_ffmpeg_on_path() -> None:
-    """Scheduled tasks and fresh shells may not have ffmpeg on PATH even when it's
-    installed (winget updates PATH persistently, but a given process may predate
-    that). If 'ffmpeg' isn't resolvable, locate the winget install and prepend it."""
+def _ensure_tools_on_path() -> None:
+    """Ensure ffmpeg (WinGet) and deno (~/.deno/bin) are on PATH in non-login shells."""
+    deno_bin = Path.home() / ".deno" / "bin"
+    if deno_bin.is_dir() and str(deno_bin) not in os.environ.get("PATH", ""):
+        os.environ["PATH"] = str(deno_bin) + os.pathsep + os.environ.get("PATH", "")
+
     if shutil.which("ffmpeg"):
         return
     local = os.environ.get("LOCALAPPDATA", "")
@@ -32,7 +34,7 @@ def _ensure_ffmpeg_on_path() -> None:
             return
 
 
-_ensure_ffmpeg_on_path()
+_ensure_tools_on_path()
 
 ROOT = Path(__file__).resolve().parent.parent
 WORK = ROOT / "workdir"          # downloads, audio, rendered clips

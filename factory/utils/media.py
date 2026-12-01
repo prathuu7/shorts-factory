@@ -20,6 +20,16 @@ def _cookie_opts() -> dict:
     return {}
 
 
+def _base_ydl_opts() -> dict:
+    """Shared yt-dlp options: cookies + YouTube EJS JS-challenge solver via Deno."""
+    return {
+        "quiet": True,
+        "no_warnings": True,
+        "remote_components": ["ejs:github"],
+        **_cookie_opts(),
+    }
+
+
 def download(url: str) -> tuple[Path, str, str]:
     """Download a YouTube video as mp4. Returns (path, title, channel_handle).
     The channel handle (e.g. '@joerogan') feeds the Manager's per-channel
@@ -28,18 +38,16 @@ def download(url: str) -> tuple[Path, str, str]:
 
     out_tmpl = str(WORK / "%(id)s.%(ext)s")
     opts = {
+        **_base_ydl_opts(),
         "format": "bv*[height<=1080][vcodec^=avc1]+ba/bv*[height<=720]+ba/b[height<=720]/b",
         "merge_output_format": "mp4",
         "outtmpl": out_tmpl,
-        "quiet": True,
-        "no_warnings": True,
         # long podcast downloads WILL hit connection drops — be stubborn
         "retries": 15,
         "fragment_retries": 15,
         "socket_timeout": 30,
         "continuedl": True,                  # resume partial downloads
         "http_chunk_size": 10485760,
-        **_cookie_opts(),
     }
     with yt_dlp.YoutubeDL(opts) as ydl:
         info = ydl.extract_info(url, download=True)
@@ -51,7 +59,7 @@ def download(url: str) -> tuple[Path, str, str]:
 def _is_downloadable(watch_url: str) -> bool:
     """True if the video can actually be downloaded (not members-only / removed / gated)."""
     import yt_dlp
-    opts = {"quiet": True, "no_warnings": True, "skip_download": True, **_cookie_opts()}
+    opts = {**_base_ydl_opts(), "skip_download": True}
     try:
         with yt_dlp.YoutubeDL(opts) as ydl:
             info = ydl.extract_info(watch_url, download=False)
@@ -65,8 +73,8 @@ def newest_downloadable(url: str, skip_urls=(), max_check: int = 12) -> str | No
     members-only, unavailable, and already-processed (skip_urls) videos."""
     import yt_dlp
     skip = set(skip_urls or ())
-    opts = {"quiet": True, "no_warnings": True, "extract_flat": True,
-            "playlist_items": f"1-{max_check}", "skip_download": True, **_cookie_opts()}
+    opts = {**_base_ydl_opts(), "extract_flat": True,
+            "playlist_items": f"1-{max_check}", "skip_download": True}
     try:
         with yt_dlp.YoutubeDL(opts) as ydl:
             info = ydl.extract_info(url, download=False)
