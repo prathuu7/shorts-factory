@@ -5,15 +5,19 @@ import json
 import subprocess
 from pathlib import Path
 
-from ..config import WORK, cfg
+from ..config import ROOT, WORK, cfg
 
 
 def _cookie_opts() -> dict:
     """YouTube increasingly blocks anonymous downloads ('confirm you're not a
-    bot'). Using the user's logged-in browser cookies fixes it. Set
-    finder.cookies_from_browser to chrome | edge | firefox | brave (or null)."""
+    bot'). Uses browser cookies if configured, else cookies.txt in project root."""
     browser = cfg.get("finder.cookies_from_browser")
-    return {"cookiesfrombrowser": (browser,)} if browser else {}
+    if browser:
+        return {"cookiesfrombrowser": (browser,)}
+    cookie_file = ROOT / "cookies.txt"
+    if cookie_file.is_file():
+        return {"cookiefile": str(cookie_file)}
+    return {}
 
 
 def download(url: str) -> tuple[Path, str, str]:
