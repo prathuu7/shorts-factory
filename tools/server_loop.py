@@ -47,8 +47,8 @@ console = Console()
 
 SYNC_INTERVAL_S = 1800          # check YouTube upload quota every 30 minutes
 PRODUCE_COOLDOWN_S = 6 * 3600   # at most one production attempt per bucket every 6h
-TARGET_PER_BUCKET = 20          # keep >=20 ready clips per category
-CLIPS_PER_SOURCE = 4            # max new clips rendered per episode
+TARGET_PER_BUCKET = 40          # keep >=40 ready clips per category (120 total cache)
+CLIPS_PER_SOURCE = 6            # max new clips rendered per episode
 
 # Strict PG / Zero 13+ courtroom word filter (extends factory.utils.safety)
 COURTROOM_13_PLUS_RE = re.compile(
@@ -319,7 +319,7 @@ def _produce_courtroom_bucket(needed: int) -> int:
     transcript = media.transcribe(audio_path)
 
     src_id = db.add_source(url, title, str(video_path), transcript, channel=channel or "Court Unfiltered Daily")
-    windows = _pick_courtroom_windows(transcript, max_windows=min(3, max(1, needed)))
+    windows = _pick_courtroom_windows(transcript, max_windows=min(CLIPS_PER_SOURCE, max(1, needed)))
     if not windows:
         console.print("[yellow]No clean PG courtroom segments matched strict filter.[/]")
         _cleanup_raw_source(video_path)
@@ -364,18 +364,11 @@ def _produce_courtroom_bucket(needed: int) -> int:
     return created
 
 
-def run_cycle(last_attempt: dict[str, float], force_produce: bool = False) -> None:
-    # 1. Upload pending scheduled clips up to YouTube quota
-    try:
-        sync_batch()
-    except Exception as ex:
-        console.print(f"[red]Upload sync error: {ex}[/]")
-
-    # 2. Refill any bucket that drops below TARGET_PER_BUCKET
+def _run_production_pass(last_attempt: dict[str, float], force_produce: bool) -> None:
     counts = _bucket_counts()
     console.print(
         f"[bold]Queue Status:[/] Courtroom={counts['courtroom']} | "
-        f"Hindi={counts['hindi']} | English={counts['english']} (Target={TARGET_PER_BUCKET})"
+        f"Hindi={counts['hindi']} | English={counts['english']} (Target={TARGET_PER_BUCKET} each)"
     )
 
     now_ts = time.time()
@@ -407,6 +400,27 @@ def run_cycle(last_attempt: dict[str, float], force_produce: bool = False) -> No
             notify.notify("Server Produced Shorts", f"Added {produced_total} new PG clips to schedule.")
         except Exception as ex:
             console.print(f"[red]Manifest refresh error: {ex}[/]")
+
+
+def run_cycle(last_attempt: dict[str, float], force_produce: bool = False) -> None:
+    if force_produce:
+        console.rule("[bold cyan]Phase 1/2: Producing New Videos[/]")
+        _run_production_pass(last_attempt, force_produce=True)
+        console.rule("[bold cyan]Phase 2/2: Syncing Scheduled YouTube Uploads[/]")
+        try:
+            sync_batch()
+        except Exception as ex:
+            console.print(f"[red]Upload sync error: {ex}[/]")
+        return
+
+    console.rule("[bold cyan]Phase 1/2: Syncing Scheduled YouTube Uploads[/]")
+    try:
+        sync_batch()
+    except Exception as ex:
+        console.print(f"[red]Upload sync error: {ex}[/]")
+
+    console.rule("[bold cyan]Phase 2/2: Checking & Producing New Videos[/]")
+    _run_production_pass(last_attempt, force_produce=False)
 
 
 def main() -> None:
