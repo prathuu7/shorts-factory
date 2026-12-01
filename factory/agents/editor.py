@@ -14,8 +14,8 @@ from pathlib import Path
 from rich.console import Console
 
 from .. import db, notify
-from ..config import ROOT, WORK, cfg
-from ..utils import (broll, captions, design_scenes, remotion_intro, trimmer,
+from ..config import ROOT, WORK, cfg, resolve_font_file
+from ..utils import (broll, captions, design_scenes, hinglish, remotion_intro, trimmer,
                      voice)
 from ..utils import faces as faces_util
 from . import planner
@@ -86,7 +86,7 @@ def edit_clip_range(source_url: str, start_s: float, end_s: float,
 
 def _font_escaped() -> str:
     """ffmpeg drawtext needs the font path with the drive colon escaped."""
-    fp = cfg.get("editor.font_file", "") or ""
+    fp = resolve_font_file()
     return fp.replace("\\", "/").replace(":", "\\:")
 
 
@@ -95,7 +95,7 @@ def _drawtext(text: str, *, size: int, y: str, enable: str | None = None) -> str
     safe = text.replace("'", "").replace(":", " ").replace("\\", "")
     font = _font_escaped()
     frag = (f"drawtext=" + (f"fontfile='{font}':" if font else "")
-            + f"text='{safe}':fontcolor=white:fontsize={size}:"
+            + f"expansion=none:text='{safe}':fontcolor=white:fontsize={size}:"
             f"borderw=6:bordercolor=black:box=1:boxcolor=black@0.55:"
             f"boxborderw=22:x=(w-text_w)/2:y={y}")
     if enable:
@@ -313,8 +313,12 @@ def _teaser_pass(render_src: str, clip_id, reframe_vf: str, plan: dict,
         rvf = reframe_vf
         for lbl in ("bg", "fg", "bgb", "fgs"):
             rvf = rvf.replace(f"[{lbl}]", f"[{lbl}{i}]")
-        vparts.append(f"[0:v]trim=start={a:.2f}:end={b:.2f},setpts=PTS-STARTPTS,"
-                      f"{rvf}[tv{i}]")
+        if rvf.startswith("split=2"):
+            vparts.append(f"[0:v]trim=start={a:.2f}:end={b:.2f},setpts=PTS-STARTPTS[tpre{i}];"
+                          f"[tpre{i}]{rvf}[tv{i}]")
+        else:
+            vparts.append(f"[0:v]trim=start={a:.2f}:end={b:.2f},setpts=PTS-STARTPTS,"
+                          f"{rvf}[tv{i}]")
         aparts.append(f"[0:a]atrim=start={a:.2f}:end={b:.2f},asetpts=PTS-STARTPTS,"
                       f"volume=0.15,aformat=sample_rates=44100:channel_layouts=stereo[ta{i}]")
         labels.append(i)
@@ -367,17 +371,50 @@ def _pick_music(mood: str = "") -> Path | None:
     return random.choice(tracks)
 
 
-def _vf_vertical(w: int, h: int, background: str) -> str:
-    """Build a video filter that turns 16:9 into 9:16."""
+def _detect_letterbox(video_path: str | None) -> tuple[int, int]:
+    """Returns (crop_h, y_offset) to remove letterbox black bars if present."""
+    if not video_path:
+        return 0, 0
+    try:
+        import cv2
+        cap = cv2.VideoCapture(str(video_path))
+        if not cap.isOpened():
+            return 0, 0
+        total = int(cap.get(cv2.CAP_PROP_FRAME_COUNT)) or 100
+        cap.set(cv2.CAP_PROP_POS_FRAMES, min(max(total // 4, 30), 300))
+        ok, frame = cap.read()
+        cap.release()
+        if not ok or frame is None:
+            return 0, 0
+        fh = frame.shape[0]
+        gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+        has_content = (gray > 25).any(axis=1)
+        top = int(has_content.argmax())
+        bottom = int(len(gray) - 1 - has_content[::-1].argmax())
+        if top > 15 and bottom < fh - 15 and (bottom - top) > fh * 0.5:
+            crop_h = ((bottom - top) // 2) * 2
+            return crop_h, top
+    except Exception:
+        pass
+    return 0, 0
+
+
+def _vf_vertical(w: int, h: int, background: str, video_path: str | None = None) -> str:
+    """Build a video filter that turns 16:9 into 9:16 with blur or black background.
+    Automatically trims source letterbox bars so the subject fills cleanly."""
+    crop_h, y_off = _detect_letterbox(video_path)
+    fg_filter = (f"crop=iw:{crop_h}:0:{y_off},scale={w}:{h}:force_original_aspect_ratio=decrease"
+                 if crop_h > 0 else
+                 f"scale={w}:{h}:force_original_aspect_ratio=decrease")
+
     if background == "black":
-        return (f"scale={w}:{h}:force_original_aspect_ratio=decrease,"
-                f"pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:black")
+        return f"{fg_filter},pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:black"
     # blurred fill behind a centered, fitted video
     return (
         f"split=2[bg][fg];"
         f"[bg]scale={w}:{h}:force_original_aspect_ratio=increase,"
         f"crop={w}:{h},boxblur=40:8[bgb];"
-        f"[fg]scale={w}:{h}:force_original_aspect_ratio=decrease[fgs];"
+        f"[fg]{fg_filter}[fgs];"
         f"[bgb][fgs]overlay=(W-w)/2:(H-h)/2"
     )
 
@@ -722,18 +759,22 @@ def edit_clip(clip) -> Path:
         s = trim["stats"]
         console.print(f"  [dim]trim: {s['orig']:.1f}s → {s['trimmed']:.1f}s "
                       f"(-{s['removed']:.1f}s, {s['segments']} kept segments)[/]")
-        trimmed = str(_trim_pass(source["video_path"], clip["id"], start, dur, trim))
-        # The trim pass is a best-effort optimization; it occasionally emits a
-        # broken/streamless file (a 262-byte mp4 with no audio), which then made
-        # the main render fail with "[a] matches no streams" and LOSE the clip.
-        # Validate it: only adopt the trim if it has BOTH a video and an audio
-        # stream — otherwise render the raw range untrimmed.
-        if _has_av_streams(trimmed):
-            render_src = trimmed
-            render_start, render_dur = 0.0, trim["new_dur"]
-            cap_words, cap_start, cap_end = trim["new_words"], 0.0, trim["new_dur"]
-        else:
-            console.print("  [yellow]trim output was invalid (no A/V streams) — "
+        try:
+            trimmed = str(_trim_pass(source["video_path"], clip["id"], start, dur, trim))
+            # The trim pass is a best-effort optimization; it occasionally emits a
+            # broken/streamless file (a 262-byte mp4 with no audio), which then made
+            # the main render fail with "[a] matches no streams" and LOSE the clip.
+            # Validate it: only adopt the trim if it has BOTH a video and an audio
+            # stream — otherwise render the raw range untrimmed.
+            if _has_av_streams(trimmed):
+                render_src = trimmed
+                render_start, render_dur = 0.0, trim["new_dur"]
+                cap_words, cap_start, cap_end = trim["new_words"], 0.0, trim["new_dur"]
+            else:
+                console.print("  [yellow]trim output was invalid (no A/V streams) — "
+                              "rendering the untrimmed clip instead[/]")
+        except Exception as ex:
+            console.print(f"  [yellow]trim pass failed ({ex}) — "
                           "rendering the untrimmed clip instead[/]")
 
     # timing helper: plan times are pre-trim; remap them onto the trimmed timeline
@@ -800,7 +841,7 @@ def edit_clip(clip) -> Path:
                 console.print(f"  [dim]reframe: {nfaces} faces → static face "
                               f"punch-in (per-shot tracking unavailable)[/]")
             else:
-                vf = _vf_vertical(w, h, bg)  # no face found at all: show frame
+                vf = _vf_vertical(w, h, bg, render_src)  # no face found at all: show frame
                 static_vf = None
                 console.print(f"  [dim]reframe: {nfaces} faces → full-frame fit[/]")
         else:
@@ -814,9 +855,9 @@ def edit_clip(clip) -> Path:
                 console.print(f"  [dim]reframe: 1 face → punch-in{track} "
                               f"(center {where})[/]")
     if vf is None:
-        vf = _vf_vertical(w, h, bg)
+        vf = _vf_vertical(w, h, bg, render_src)
     # teaser reuses a STATIC reframe (its local timeline would confuse step-x)
-    reframe_vf = static_vf or _vf_vertical(w, h, bg)
+    reframe_vf = static_vf or _vf_vertical(w, h, bg, render_src)
     if e.get("motion_zoom", True) or punches or cuts:
         vf += "," + _motion(w, h, render_dur,
                             float(e.get("motion_amount", 0.10)), punches, cuts)
@@ -973,7 +1014,8 @@ def edit_clip(clip) -> Path:
     #    always fits the frame. Skipped ONLY when the animated intro card was
     #    successfully pre-rendered (that replaces the static hook).
     if e.get("add_intro_hook", True) and not intro_card_path:
-        hook = _drawtext_block(plan["hook_text"], size=64, y_top=200,
+        hook_str = hinglish.to_hinglish(plan.get("hook_text", ""))
+        hook = _drawtext_block(hook_str, size=64, y_top=200,
                                enable="lt(t,2.2)")
         post = f"{post},{hook}" if post else hook
 
@@ -1176,7 +1218,8 @@ def _make_cover(clip, plan, source, start, dur, w, h):
     """Export a thumbnail/cover: an expressive frame + huge cover text."""
     cover = OUT_DIR / f"clip_{clip['id']}_cover.jpg"
     grab = start + min(dur * 0.3, max(dur - 0.2, 0))   # ~30% in, avoid the cold open
-    text = (plan.get("cover_text") or clip["title"]).upper()
+    raw_text = (plan.get("cover_text") or clip["title"])
+    text = hinglish.to_hinglish(raw_text).upper()
     vf = _vf_vertical(w, h, cfg.get("editor.background", "blur"))
     vf += "," + _drawtext_block(text, size=100, y_top=int(h * 0.08),
                                 enable=None, max_chars=13, max_lines=3)

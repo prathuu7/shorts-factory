@@ -1,6 +1,7 @@
 """Download podcasts from YouTube and transcribe with word-level timestamps."""
 from __future__ import annotations
 
+import json
 import subprocess
 from pathlib import Path
 
@@ -23,7 +24,7 @@ def download(url: str) -> tuple[Path, str, str]:
 
     out_tmpl = str(WORK / "%(id)s.%(ext)s")
     opts = {
-        "format": "bv*[height<=1080]+ba/b[height<=1080]",
+        "format": "bv*[height<=1080][vcodec^=avc1]+ba/bv*[height<=720]+ba/b[height<=720]/b",
         "merge_output_format": "mp4",
         "outtmpl": out_tmpl,
         "quiet": True,
@@ -33,6 +34,7 @@ def download(url: str) -> tuple[Path, str, str]:
         "fragment_retries": 15,
         "socket_timeout": 30,
         "continuedl": True,                  # resume partial downloads
+        "http_chunk_size": 10485760,
         **_cookie_opts(),
     }
     with yt_dlp.YoutubeDL(opts) as ydl:
@@ -96,6 +98,8 @@ def pick_next(sources, skip_urls=()) -> str | None:
 def extract_audio(video: Path) -> Path:
     """Pull a 16k mono wav for transcription."""
     audio = video.with_suffix(".wav")
+    if audio.exists() and audio.stat().st_size > 1000:
+        return audio
     subprocess.run(
         ["ffmpeg", "-y", "-i", str(video), "-ac", "1", "-ar", "16000",
          "-vn", str(audio)],
@@ -104,31 +108,84 @@ def extract_audio(video: Path) -> Path:
     return audio
 
 
-def transcribe(audio: Path) -> list[dict]:
+def _audio_duration(audio_path: Path) -> float:
+    cmd = [
+        "ffprobe", "-v", "error", "-show_entries", "format=duration",
+        "-of", "default=noprint_wrappers=1:nokey=1", str(audio_path),
+    ]
+    res = subprocess.run(cmd, capture_output=True, text=True, check=True)
+    return float(res.stdout.strip())
+
+
+def transcribe(audio: Path, language: str | None = None) -> list[dict]:
     """Word-level transcript: [{start, end, text, words:[{start,end,word}]}]."""
+    transcript_cache = audio.with_suffix(".transcript.json")
+    if transcript_cache.exists():
+        try:
+            cached = json.loads(transcript_cache.read_text(encoding="utf-8"))
+            if cached:
+                return cached
+        except Exception:
+            pass
+
     from faster_whisper import WhisperModel
 
     model_name = cfg.get("finder.whisper_model", "base")
-    language = cfg.get("finder.language")
-    # CPU is the safe default (GPU needs the CUDA/cuBLAS runtime installed).
-    # Set finder.whisper_device: cuda only if you have a working CUDA setup.
+    language = language or cfg.get("finder.language")
     device = cfg.get("finder.whisper_device", "cpu")
     compute = "float16" if device == "cuda" else "int8"
-    model = WhisperModel(model_name, device=device, compute_type=compute)
+    model = WhisperModel(model_name, device=device, compute_type=compute, cpu_threads=6)
 
-    def run(vad: bool) -> list[dict]:
+    try:
+        dur = _audio_duration(audio)
+    except Exception:
+        dur = 0.0
+
+    max_mins = cfg.get("finder.max_transcribe_minutes", 60)
+    if max_mins and dur > max_mins * 60:
+        dur = float(max_mins * 60)
+
+    chunk_size = 300  # 5-minute chunks to prevent NumPy ArrayMemoryError
+
+    def run_one_chunk(chunk_path: Path, offset: float, vad: bool) -> list[dict]:
         segments, _ = model.transcribe(
-            str(audio), language=language, word_timestamps=True, vad_filter=vad,
+            str(chunk_path), language=language, word_timestamps=True, vad_filter=vad,
         )
-        out = []
+        chunk_out = []
         for seg in segments:
-            words = [{"start": w.start, "end": w.end, "word": w.word}
+            words = [{"start": round(w.start + offset, 2), "end": round(w.end + offset, 2), "word": w.word}
                      for w in (seg.words or [])]
-            out.append({"start": seg.start, "end": seg.end,
-                        "text": seg.text.strip(), "words": words})
-        return out
+            chunk_out.append({"start": round(seg.start + offset, 2), "end": round(seg.end + offset, 2),
+                              "text": seg.text.strip(), "words": words})
+        return chunk_out
 
-    out = run(vad=True)
-    if not out:                      # VAD over-filtered (e.g. music-heavy) — retry raw
-        out = run(vad=False)
+    out = []
+    if dur <= chunk_size:
+        out = run_one_chunk(audio, 0.0, vad=True)
+        if not out:
+            out = run_one_chunk(audio, 0.0, vad=False)
+    else:
+        starts = list(range(0, int(dur), chunk_size))
+        for idx, start_sec in enumerate(starts):
+            chunk_dur = min(chunk_size, dur - start_sec)
+            if chunk_dur < 1.0:
+                continue
+            chunk_file = audio.with_suffix(f".chunk_{idx}.wav")
+            subprocess.run([
+                "ffmpeg", "-y", "-ss", str(start_sec), "-t", str(chunk_dur),
+                "-i", str(audio), str(chunk_file)
+            ], capture_output=True, check=True)
+            try:
+                chunk_res = run_one_chunk(chunk_file, float(start_sec), vad=True)
+                if not chunk_res:
+                    chunk_res = run_one_chunk(chunk_file, float(start_sec), vad=False)
+                out.extend(chunk_res)
+            finally:
+                chunk_file.unlink(missing_ok=True)
+
+    if out:
+        try:
+            transcript_cache.write_text(json.dumps(out, ensure_ascii=False), encoding="utf-8")
+        except Exception:
+            pass
     return out

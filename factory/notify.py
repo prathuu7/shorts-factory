@@ -12,6 +12,7 @@ Two channels, both best-effort (a notification failure never breaks the pipeline
 from __future__ import annotations
 
 import subprocess
+import sys
 from datetime import datetime
 
 from .config import ROOT, cfg
@@ -36,7 +37,7 @@ def _append_feed(line: str) -> None:
 
 def _toast(title: str, message: str) -> None:
     """Windows toast via PowerShell/WinRT — no extra packages needed."""
-    if not cfg.get("notify.toast", True):
+    if sys.platform != "win32" or not cfg.get("notify.toast", True):
         return
     ps = """
 [Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null

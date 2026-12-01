@@ -10,7 +10,7 @@
 #   gemini      yes   aistudio.google.com/apikey   gemini-2.0-flash
 #   ollama      yes   (local, install ollama)      llama3.1   (needs a good GPU)
 llm:
-  provider: anthropic          # anthropic | openrouter | groq | nvidia | gemini | ollama | openai
+  provider: openrouter          # anthropic | openrouter | groq | nvidia | gemini | ollama | openai
   fallbacks: []                # e.g. [gemini] — tried in order when the primary is rate-limited/errors
                                #   (each fallback needs its own key in .env)
   timeout_s: 45                # per-call timeout — a hanging provider fails fast → fallback fires
@@ -47,20 +47,36 @@ skills:
   compiler: [editorial-standards, storytelling, copywriting, youtube-monetization, growth-strategy]
 
 finder:
-  whisper_model: "small"        # tiny | base | small | medium | large-v3 (bigger = slower/better)
+  whisper_model: "base"        # tiny | base | small | medium | large-v3 (bigger = slower/better)
+  max_transcribe_minutes: 10   # fast candidate finding (first 10 mins = ~3 min Whisper transcribe)
   language: null               # null = auto-detect, or "en", "es", ...
   cookies_from_browser: null   # if YouTube blocks a video ("confirm you're not a bot"),
                                #   set chrome | edge | firefox (CLOSE that browser first — it locks the cookie DB)
   max_candidates: 8            # how many clip ideas Claude returns per podcast
   clip_min_seconds: 15         # HARD platform bounds only — the AI reasons per clip: the idea
-  clip_max_seconds: 90         # decides the length (tight one-liner 20s, layered story 80s)
-  auto_approve_top: 3          # for unattended/scheduled runs: auto-approve the top N candidates
+  clip_max_seconds: 58         # strictly within the Shorts window (15-58s)
+  auto_approve_top: 2          # for unattended/scheduled runs: auto-approve the top N candidates
+  clean_only: true             # zero curse words / swearing (fuck, shit, etc.) & strictly under-18 safe
   # What makes a moment "viral" — tweak to steer the AI's taste
   selection_brief: |
-    STRONGLY FAVOR: conflict & drama, real stakes, money & status, shocking
-    personal stories, strong emotion (anger, fear, awe), controversial hot takes,
-    someone getting called out, "you won't believe what happened". A real STAKE
-    or a CLASH beats a fact every time.
+    CRITICAL MANDATORY RULES (ZERO CURSE WORDS & UNDER-18 SAFE & ROMAN HINGLISH):
+    1. ZERO CURSE WORDS: The spoken dialogue in the clip MUST BE 100% CLEAN.
+       Absolutely NO swearing, profanity, or vulgar language (NO English curse words,
+       and NO Hindi gaaliyan like chutiya, madarchod, behenchod, bhosdike, gaand, lauda, etc.).
+       Any clip containing swearing or vulgarity is strictly forbidden.
+    2. STRICT PG / NO 13+ CONTENT: Appropriate for general family audiences and kids.
+       Absolutely NO 13+ words (strictly FORBID words like "sex", sexual/intimacy references,
+       infidelity, mature/18+ themes, or substance abuse).
+       Only clean civil arbitration (pranks, bizarre damages, petty feuds) and clean business/mindset lessons.
+    3. ROMAN HINGLISH SCRIPT: Write all hooks, titles, captions, and reasons in clean,
+       punchy, conversational ROMAN HINGLISH (English alphabet, e.g. "Yeh Galti Kabhi Mat Karna",
+       "Karodo Ka Business Secret", "Mindset Badlo Sab Badlega"). Do NOT use Devanagari script.
+    4. WHAT TO CLIP: Money secrets, business scaling, entrepreneurship, mental toughness,
+       discipline, psychology, career shortcuts, high performance, and shocking clean life lessons.
+
+    STRONGLY FAVOR: conflict & drama, real financial stakes, career turning points,
+    shocking clean personal stories, strong emotion (inspiration, harsh reality checks),
+    controversial clean hot takes, someone getting proven wrong, "you won't believe how they made it".
     STRONGLY AVOID: trivia, "did you know" facts, abstract philosophy — anything
     that's merely "interesting" with no human stakes or emotion.
     Each clip must HOOK in the first 1.5s, stand alone, target 25-45s, and end on a
@@ -70,8 +86,7 @@ finder:
     Never open on a wind-up, throat-clear, or slow setup. Pick the timestamp where
     the drama LANDS, not where it begins.
     THE 3-SECOND TEST (platforms cap any Short swiped away in <3s): the opening
-    line must contain a NAMED person AND a visible stake. "Roy Keane says England
-    will lose" passes; "So the thing about football is" fails.
+    line must contain a visible stake or shocking insight.
     PREFER MOMENTS WITH AN ANGLE BUILT IN: someone DISAGREES, RANKS ("best/worst
     ever"), PREDICTS, or gets called out — curation with a take, never just "a
     thing someone said". If two moments tie, take the one whose LAST line snaps
@@ -80,20 +95,19 @@ finder:
 editor:
   ai_plan: true                # let the editor's skills (hooks/story/sfx/vfx) design each edit
   resolution: [1080, 1920]     # 9:16 vertical
-  reframe: "smart"             # smart = don't crop 2-person shots (show both, phone-friendly); punch in only on a lone face
-                               #   "face" = always punch-in crop;  "blur"/"black" = always fit whole frame
+  reframe: "blur"              # blur = full-frame fit with blurred background (both host & guest 100% visible)
+                               #   "face" = punch-in crop; "smart" = auto-switch; "black" = black bars
   background: "blur"           # blur | black  (the fitted-frame style: blurred fill vs black bars)
   motion_zoom: true            # gentle slow zoom-in (Ken Burns) so talking-head footage feels alive
   motion_amount: 0.10          # how far it zooms over the clip (0.10 = 10%); 0 or motion_zoom:false to disable
   punch_zoom: true             # quick zoom PUNCH when an emphasis word is spoken (retention spike)
   flash_transitions: true      # white-flash accents at the planner's topic shifts (hard-cut feel)
-  broll: true                  # overlay Pexels stock photos at the planner's b-roll moments
-  max_broll: 2                 # at most this many b-roll images per clip (needs PEXELS_API_KEY in .env)
-  broll_video: true            # prefer moving stock VIDEO b-roll (Pexels) over still photos
+  broll: false                 # disabled for fast rendering
+  design_scenes: false         # disabled for fast rendering without pollinations.ai network delays
   track_face_per_shot: true    # re-center the crop on the face at every camera cut
   speaker_cuts: true           # 2-person shots: alternate host-cam / guest-cam crops
   camera_cuts: true            # fake-multicam: hard zoom cuts (wide<->close) at sentence ends + whoosh
-  scene_cuts: true             # cut on the source's REAL camera changes (PySceneDetect), not just sentence ends
+  scene_cuts: false            # false = instant camera cuts at sentence ends without scanning full episodes
   grade: true                  # cinematic color grade (contrast + saturation + vignette)
   progress_bar: true           # thin retention bar filling along the bottom
   cta: true                    # end call-to-action text for the last ~2s
@@ -138,11 +152,14 @@ editor:
 uploader:
   schedule_mode: true          # upload the whole day at produce time; YouTube publishes
                                # each post server-side at post_times — PC can be off all day
-  post_times: ["09:00", "14:00", "19:00"]
+  post_times: ["12:00", "21:00"]
+  upload_first_now: false
   ai_optimize: true             # rewrite title/caption/hashtags per platform using copywriting skills
   platforms: ["youtube", "tiktok", "instagram"]
   privacy: "public"             # auto-uploads post live to YouTube (hands-off)
-  hashtags: ["#podcast", "#shorts", "#clips"]
+  hashtags_hindi: ["#shorts", "#podcast", "#ranveerallahbadia", "#rajshamani", "#figuringout", "#mindset", "#business", "#motivation"]
+  hashtags_english: ["#shorts", "#podcast", "#joerogan", "#thediaryofaceo", "#mindset", "#success", "#motivation", "#lifeadvice"]
+  hashtags: ["#shorts", "#podcast", "#motivation"]
 
 manager:
   lookback_days: 28
@@ -196,12 +213,12 @@ compiler:
 # playbook so the whole team learns. Can never touch editorial-standards.
 trainer:
   enabled: true
-  study_queries: ["podcast clips viral", "joe rogan clips", "business health podcast shorts"]
+  study_queries: ["ranveer show clips viral", "raj shamani figuring out shorts", "business podcast shorts india", "podcast clips viral india"]
   playbooks: [hooks, pacing, captions-craft, video-editing, titles-thumbnails, growth-strategy, youtube-monetization, thumbnail-design]
 
 trend_scout:
   enabled: true
-  niche: "viral podcast clips — money, business, health, mindset, comedy"   # set this to YOUR channel's niche
+  niche: "Business, Finance, Mindset, Startups, and Personal Growth in India"
   trends_file: "trends.md"
 
 # Scheduled runs pull the newest DOWNLOADABLE (skips members-only/unavailable) video
@@ -209,12 +226,24 @@ trend_scout:
 # You can add ANY channel/playlist URL — the factory picks whatever has fresh,
 # clippable content. `python run.py produce`/`daily` use this list.
 scheduler:
-  sources:
-    # Put the channels/playlists for YOUR niche here — pick shows whose owners
-    # allow clipping, or your own content. Two popular examples to replace:
+  # Alternating scheme effective tomorrow:
+  # Day 1: Podcasts (12:00 PM Hindi, 09:00 PM English)
+  # Day 2: Courtroom (12:00 PM & 09:00 PM)
+  mode: "alternating_days"
+  post_times: ["12:00", "21:00"]
+  timezone: "Asia/Kolkata"
+  strict_pg_only: true
+  sources_hindi:
+    - "https://www.youtube.com/@RanveerAllahbadia/videos"
+    - "https://www.youtube.com/@rajshamani/videos"
+  sources_english:
     - "https://www.youtube.com/@joerogan/videos"
     - "https://www.youtube.com/@TheDiaryOfACEO/videos"
-  source_url: ""               # legacy single-source fallback (used if sources is empty)
+  sources_courtroom:
+    - "https://www.youtube.com/@JudgeMathisTV/videos"
+    - "https://www.youtube.com/@CaughtInProvidence/videos"
+    - "https://www.youtube.com/@AmericasCourtWithJudgeRoss/videos"
+    - "https://www.youtube.com/@DivorceCourt/videos"
 
 # How the agents talk to YOU: everything important lands in activity.md
 # (newest first), and toast: true also pops Windows notifications for posts,

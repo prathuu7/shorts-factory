@@ -14,18 +14,35 @@ from rich.console import Console
 from rich.prompt import Confirm
 
 from .. import db, insights, llm, notify, skills
-from ..config import ROOT, cfg
+from ..config import ROOT, cfg, resolve_media_path
+from ..utils import hinglish, safety
 
 console = Console()
 EXPORT_DIR = ROOT / "ready_to_post"
 EXPORT_DIR.mkdir(exist_ok=True)
 
 
+def _is_hindi_clip(clip) -> bool:
+    c = dict(clip)
+    if c.get("source_id"):
+        src = db.get_source(c["source_id"])
+        if src:
+            combo = f"{src['channel'] or ''} {src['url'] or ''}".lower()
+            if any(k in combo for k in ["ranveer", "rajshamani", "beerbiceps", "figuringout", "allahbadia"]):
+                return True
+    text = f"{c.get('title', '')} {c.get('caption', '')}".lower()
+    return any(any('\u0900' <= ch <= '\u097F' for ch in text) or
+               k in text for k in ["karna", "kaise", "kya", "kyun", "hona", "zaroori", "paisa"])
+
+
 def _hashtags(clip) -> list[str]:
-    base = cfg.get("uploader.hashtags", [])
+    if _is_hindi_clip(clip):
+        base = cfg.get("uploader.hashtags_hindi", cfg.get("uploader.hashtags", []))
+    else:
+        base = cfg.get("uploader.hashtags_english", cfg.get("uploader.hashtags", []))
     try:
         return list(dict.fromkeys(base + json.loads(clip["hashtags"] or "[]")))
-    except json.JSONDecodeError:
+    except (json.JSONDecodeError, KeyError, TypeError):
         return base
 
 
@@ -33,7 +50,9 @@ def post_copy(clip, platform: str) -> dict:
     """Title/caption/hashtags for a platform. Uses the uploader's copywriting +
     hashtag skills to tailor per platform when ai_optimize is on; otherwise
     falls back to what the Finder wrote. Never raises."""
-    fallback = {"title": clip["title"], "caption": clip["caption"] or "",
+    c = dict(clip)
+    fallback = {"title": hinglish.to_hinglish(c.get("title", "")),
+                "caption": hinglish.to_hinglish(c.get("caption") or ""),
                 "hashtags": _hashtags(clip)}
     if not cfg.get("uploader.ai_optimize", True) or not llm.available():
         return fallback
@@ -44,13 +63,18 @@ def post_copy(clip, platform: str) -> dict:
             "hashtags": {"type": "array", "items": {"type": "string"}}},
             "required": ["title", "caption", "hashtags"]}
         skill_block = skills.load(cfg.get("skills.uploader", []))
+        is_hi = _is_hindi_clip(clip)
+        lang_rule = ("HINGLISH RULE: Write catchy, high-engagement Roman Hinglish (English alphabet only, e.g. 'Ye Galti Mat Karna!', 'Business Secrets Revealed'). Do NOT use Devanagari script."
+                     if is_hi else "ENGLISH RULE: Write punchy, high-engagement English copy (e.g. 'Never Make This Mistake!', 'The Billionaire Mindset').")
+        q_example = "'Sabse Bada Business Secret Kya Hai?'" if is_hi else "'What's the biggest secret ever?'"
         prompt = (f"{skill_block}\nWrite post copy for **{platform}** for this clip.\n"
+                  "STRICT REQUIREMENT: 100% clean and family-friendly (PG / under 18). Absolutely ZERO curse words or profanities.\n"
+                  f"{lang_rule}\n"
                   f"Title idea: {clip['title']}\nCaption idea: {clip['caption']}\n"
                   f"What's worked on our channel so far:\n{insights.learnings()}\n"
                   "TITLE FORMULA (measured on 1M+ view clips in our niche): a "
-                  "RECOGNIZABLE NAME + an emotional verb ('Keane SLAMS…', 'X humbled "
-                  "Y') OR a pure question ('What's the biggest World Cup upset "
-                  "ever?'). Front-load the name/claim in the FIRST 40 characters, "
+                  "RECOGNIZABLE NAME + an emotional verb ('Ranveer REVEALS…', 'X humbled "
+                  f"Y') OR a pure question ({q_example}). Front-load the name/claim in the FIRST 40 characters, "
                   "keep ≤60 chars, at most ONE emoji. Questions double as comment "
                   "bait. Tailor tone and hashtags to the platform. "
                   "End caption with ONE forced-choice question. Call submit_copy.")
@@ -58,6 +82,10 @@ def post_copy(clip, platform: str) -> dict:
         if result:
             out = dict(fallback)
             out.update({k: v for k, v in result.items() if v})
+            if out.get("title"):
+                out["title"] = hinglish.to_hinglish(safety.censor_text(out["title"]))
+            if out.get("caption"):
+                out["caption"] = hinglish.to_hinglish(safety.censor_text(out["caption"]))
             return out
     except Exception:  # noqa: BLE001
         pass
@@ -156,7 +184,8 @@ def upload_youtube(clip, publish_at=None) -> dict | None:
                     "tags": tags, "categoryId": "22"},
         "status": status,
     }
-    media = MediaFileUpload(clip["rendered_path"], chunksize=-1, resumable=True)
+    media_path = resolve_media_path(clip["rendered_path"])
+    media = MediaFileUpload(str(media_path), chunksize=-1, resumable=True)
     req = yt.videos().insert(part="snippet,status", body=body, media_body=media)
     resp = req.execute()
     vid = resp["id"]
@@ -167,7 +196,7 @@ def upload_youtube(clip, publish_at=None) -> dict | None:
 def export_for_scheduler(clip, platform: str) -> dict:
     """Copy the rendered file + write a caption sidecar for manual/scheduled post."""
     import shutil
-    src = Path(clip["rendered_path"])
+    src = resolve_media_path(clip["rendered_path"])
     dest = EXPORT_DIR / f"{platform}_clip_{clip['id']}{src.suffix}"
     shutil.copy(src, dest)
     copy = post_copy(clip, platform)
@@ -249,7 +278,7 @@ def _next_slots(n: int, times: list[str], now=None, taken=None) -> list:
     now = now or datetime.now().astimezone()
     taken = taken or set()
     slots, day = [], 0
-    while len(slots) < n and day < 21:
+    while len(slots) < n and day < 120:
         for hhmm in times:
             hh, mm = (int(x) for x in hhmm.split(":"))
             t = (now + timedelta(days=day)).replace(hour=hh, minute=mm,
@@ -284,8 +313,9 @@ def schedule_day(assume_yes: bool = True) -> int:
             pass
     slots = _next_slots(len(edited), times, taken=_taken_slots())
     platforms = cfg.get("uploader.platforms", ["youtube"])
+    upload_first_now = cfg.get("uploader.upload_first_now", False)
     scheduled = 0
-    for clip, when in zip(edited, slots):
+    for idx, clip in enumerate(edited):
         # re-check right before upload: the safety-net post task may have posted
         # this clip while we were processing earlier ones (a rare
         # double-post race we guard against): never upload the same clip twice
@@ -296,6 +326,7 @@ def schedule_day(assume_yes: bool = True) -> int:
         ok = _review_and_fix(clip)
         if not ok:
             continue
+        when = None if (idx == 0 and upload_first_now) else (slots[idx - 1] if upload_first_now and len(slots) > idx - 1 else slots[idx] if len(slots) > idx else None)
         try:
             res = upload_youtube(ok, publish_at=when)
             db.record_upload(ok["id"], "youtube", res["external_id"], res["url"])
@@ -305,16 +336,18 @@ def schedule_day(assume_yes: bool = True) -> int:
                     db.record_upload(ok["id"], p, r["external_id"], r["url"])
             db.set_clip_status(ok["id"], "uploaded")
             scheduled += 1
-            stamp = when.strftime("%a %H:%M")
-            console.print(f"[green]✓ scheduled clip {ok['id']} for {stamp}[/] "
-                          f"→ {res['url']}")
-            notify.notify(f"Scheduled for {stamp}", ok["title"], res["url"])
+            if when is None:
+                console.print(f"[green]✓ published clip {ok['id']} LIVE NOW[/] → {res['url']}")
+                notify.notify("Published LIVE", ok["title"], res["url"])
+            else:
+                stamp = when.strftime("%a %H:%M")
+                console.print(f"[green]✓ scheduled clip {ok['id']} for {stamp}[/] → {res['url']}")
+                notify.notify(f"Scheduled for {stamp}", ok["title"], res["url"])
         except Exception as ex:  # noqa: BLE001
-            console.print(f"[red]scheduling clip {clip['id']} failed: {ex}[/]")
-            notify.notify("Scheduling FAILED",
+            console.print(f"[red]uploading clip {clip['id']} failed: {ex}[/]")
+            notify.notify("Upload FAILED",
                           f"clip {clip['id']}: {ex} — will retry at post time")
-    console.print(f"[green]✓ {scheduled} post(s) locked in — YouTube publishes "
-                  f"them even if this PC is off.[/]")
+    console.print(f"[green]✓ {scheduled} post(s) processed.[/]")
     return scheduled
 
 

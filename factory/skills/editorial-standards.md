@@ -5,6 +5,11 @@ Every agent applies the part that touches its job. The Manager uses this as the
 pre-upload review checklist — a clip that violates a MUST gets bounced back.
 
 ## FINDER — what makes a clip worth cutting
+- MUST: 100% CLEAN & UNDER-18 SAFE. Spoken dialogue MUST contain ZERO curse
+  words, vulgarities, or profanities (no fuck, shit, bitch, ass, dick, cunt,
+  bastard, etc.). Content MUST be appropriate for viewers under 18 (PG-rated,
+  advertiser-friendly): NO sexual themes, NO drug use/substances, NO mature/18+
+  topics. Drop any candidate that has even a single curse word or adult theme.
 - MUST: the moment works as pure audio+face. AVOID segments where hosts are
   watching/reacting to another video or screen ("look at this", "watch this",
   "this video", "did you see") — screen-recording layouts crop terribly to
@@ -21,6 +26,7 @@ pre-upload review checklist — a clip that violates a MUST gets bounced back.
   a wrong or covering image is worse than none.
 - MUST: captions never spill off-frame; pages break at sentence punctuation
   (no orphan fragments like "IT. SO THEY").
+- MUST: captions NEVER display curse words or profanities on screen.
 - MUST: audio loudness ~-14 LUFS; no pops at cuts; music ducked under voice.
 - MUST: the hook's concrete NUMBER is on screen at 0s, big — the clip must
   stop a muted scroll ('220,000 KELVIN' readable before any audio).
@@ -43,6 +49,8 @@ the pro cuts every ~1.9s (48 cuts/90s) vs our ~6.6s. The energy comes from:
   already varies, and lean on faster punch-ins + red captions for energy.
 
 ## UPLOADER — packaging
+- MUST: 100% clean, family-friendly titles, captions, and hashtags. Zero profanity
+  or 18+ insinuations.
 - MUST: the concrete number/claim appears in the first 40 characters of the
   title (meeting decision 2026-07-05: number-first titles measurably win).
 - MUST: title ≤ 95 chars, front-loaded (the claim before the colon). Caption
@@ -53,9 +61,10 @@ the pro cuts every ~1.9s (48 cuts/90s) vs our ~6.6s. The energy comes from:
 ## MANAGER — review checklist (pre-upload gate)
 Mechanically verify, then judge:
 1. File exists, duration 15–60s, loudness sane (mean above -30 dB).
-2. Title/hook/caption match the transcript content (no overpromise).
-3. Standards above: would a stranger understand and stay for 3 seconds?
-4. Verdict: approve, or BOUNCE with 1–3 specific, actionable notes
+2. Clean check: Zero curse words in dialogue or metadata, strictly under-18 safe.
+3. Title/hook/caption match the transcript content (no overpromise).
+4. Standards above: would a stranger understand and stay for 3 seconds?
+5. Verdict: approve, or BOUNCE with 1–3 specific, actionable notes
    ("b-roll at 8s covers the dashcam footage — drop it or move it to 15s").
 One bounce per clip maximum — then either post the improved version or reject
 it and tell the human why. Never let a clip that fails a MUST go out silently.

@@ -4,6 +4,8 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+from . import hinglish, safety
+
 
 def _norm(word: str) -> str:
     """Lowercase, strip punctuation — for matching emphasis words."""
@@ -68,9 +70,10 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
     for word in words:
         if word["end"] <= clip_start or word["start"] >= clip_end:
             continue
-        text = word["word"].strip()
+        text = safety.censor_text(word["word"].strip())
         if not text:
             continue
+        text = hinglish.to_hinglish(text)
         # whisper splits numbers like "220,000" into "220" + ",000" — glue
         # punctuation-led fragments back onto the previous word
         if local and text[0] in ",.'%":

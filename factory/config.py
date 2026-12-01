@@ -86,3 +86,43 @@ class Config:
 
 
 cfg = Config()
+
+
+def resolve_font_file(configured: str | None = None) -> str:
+    """Return an existing bold font path across Windows, Ubuntu/Linux, and macOS."""
+    raw = (configured if configured is not None else cfg.get("editor.font_file", "")) or ""
+    candidates = [
+        raw,
+        "/usr/share/fonts/truetype/msttcorefonts/Arial_Bold.ttf",
+        "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+        "/Library/Fonts/Arial Bold.ttf",
+        "C:/Windows/Fonts/arialbd.ttf",
+    ]
+    for path_str in candidates:
+        if path_str and Path(path_str).is_file():
+            return path_str
+    return ""
+
+
+def resolve_media_path(raw_path: str | Path) -> Path:
+    """Resolve a stored clip/source path even if moved between Windows and Linux."""
+    text = str(raw_path or "").strip()
+    direct = Path(text)
+    if text and direct.exists():
+        return direct
+    normalized = text.replace("\\", "/")
+    for anchor in ("/output/", "/workdir/", "/assets/"):
+        if anchor in normalized:
+            rel = normalized.split(anchor, 1)[1]
+            candidate = ROOT / anchor.strip("/") / rel
+            if candidate.exists():
+                return candidate
+    if normalized:
+        name = normalized.rsplit("/", 1)[-1]
+        for folder in (ROOT / "output", ROOT / "output" / "courtroom", ROOT / "workdir"):
+            candidate = folder / name
+            if candidate.exists():
+                return candidate
+    return direct
+

@@ -29,7 +29,7 @@ from pathlib import Path
 from rich.console import Console
 
 from .. import db, insights, llm, notify, skills
-from ..config import ROOT, cfg
+from ..config import ROOT, cfg, resolve_font_file
 from ..utils import captions, voice
 
 console = Console()
@@ -184,8 +184,8 @@ def _esc(text: str) -> str:
 
 
 def _font() -> str:
-    """Font path with the drive colon escaped for drawtext (Windows-safe)."""
-    fp = cfg.get("editor.font_file", "C:/Windows/Fonts/arialbd.ttf") or ""
+    """Font path with the drive colon escaped for drawtext (cross-platform)."""
+    fp = resolve_font_file()
     return fp.replace("\\", "/").replace(":", "\\:")
 
 

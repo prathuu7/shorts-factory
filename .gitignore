@@ -32,7 +32,16 @@ coverage/
 graphify-out/
 .env.*
 !.env.example
+client_secret*.json
+youtube_token*.json*
+cookies.txt
+.tmp/
+state.db
+test_out.mp4
+assets/design_cache/
+schedule_manifest.json
 *.log
 .DS_Store
 Thumbs.db
 .claude/settings.local.json
+

@@ -26,7 +26,7 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
-from ..config import ROOT, cfg
+from ..config import ROOT, cfg, resolve_font_file
 
 CACHE = ROOT / "assets" / "design_cache"
 _UA = {"User-Agent": "PodcastShortsFactory/1.0"}
@@ -77,10 +77,10 @@ def _text_overlay(text: str, w: int, h: int) -> str:
     clean = re.sub(r"[^A-Za-z0-9 !?.-]", "", text).strip().upper()[:28]
     if not clean:
         return ""
-    font = str(cfg.get("editor.font_file", "C:/Windows/Fonts/arialbd.ttf"))
-    font = font.replace("\\", "/").replace(":", "\\:")
+    font = resolve_font_file().replace("\\", "/").replace(":", "\\:")
+    font_arg = f"fontfile='{font}':" if font else ""
     size = max(48, int(w / 11))
-    return (f",drawtext=fontfile='{font}':text='{clean}':fontsize={size}:"
+    return (f",drawtext={font_arg}text='{clean}':fontsize={size}:"
             f"fontcolor=white:borderw={max(3, size // 14)}:bordercolor=black:"
             f"x=(w-text_w)/2:y=h*0.10:"
             f"alpha='min(1\\,max(0\\,(t-0.35)/0.4))'")

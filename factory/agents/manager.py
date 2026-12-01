@@ -14,6 +14,7 @@ from rich.table import Table
 
 from .. import db, llm, notify, skills
 from ..config import ROOT, cfg
+from ..utils import safety
 
 console = Console()
 
@@ -118,7 +119,7 @@ REVIEW_TOOL_SCHEMA = {
 
 
 def _mechanical_checks(clip) -> list[str]:
-    """Hard checks that need no AI: file, duration, loudness."""
+    """Hard checks that need no AI: file, duration, loudness, clean standards."""
     import subprocess
     problems = []
     path = clip["rendered_path"] or ""
@@ -142,6 +143,29 @@ def _mechanical_checks(clip) -> list[str]:
                     problems.append(f"audio too quiet ({mean:.0f} dB mean)")
     except Exception:  # noqa: BLE001 - a broken probe shouldn't crash review
         pass
+
+    if cfg.get("finder.clean_only", True):
+        # 1. Metadata check
+        for label, val in [("title", clip["title"] or ""), ("caption", clip["caption"] or "")]:
+            ok, detail = safety.check_text(val)
+            if not ok:
+                problems.append(f"{label} violates clean standard: {detail}")
+        # 2. Transcript check
+        try:
+            src = db.get_source(clip["source_id"])
+            if src and src["transcript_json"]:
+                trans = json.loads(src["transcript_json"])
+                ok, detail = safety.is_clean_clip(
+                    float(clip["start"]), float(clip["end"]),
+                    transcript=trans,
+                    title=clip["title"] or "",
+                    caption=clip["caption"] or "",
+                )
+                if not ok:
+                    problems.append(f"clean standard violation: {detail}")
+        except Exception:
+            pass
+
     return problems
 
 

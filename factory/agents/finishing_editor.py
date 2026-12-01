@@ -295,10 +295,12 @@ def review_clip(clip) -> tuple[str, list[dict]]:
         return "FLAG", [{"kind": "broken render", "sev": "critical",
                          "msg": "file has no playable video/audio (zero duration)"}]
 
-    lo = cfg.get("finder.min_seconds", 12)
-    if not (lo - 2 <= dur <= 61):
+    lo = cfg.get("finder.clip_min_seconds", 12)
+    hi = cfg.get("finder.clip_max_seconds", 60)
+    # YouTube Shorts natively supports up to 3 minutes (180s); allow up to 90s
+    if not (lo - 2 <= dur <= max(hi + 30, 90)):
         issues.append({"kind": "duration", "sev": "critical",
-                       "msg": f"{dur:.0f}s is outside the Shorts window ({lo}-60s)"})
+                       "msg": f"{dur:.0f}s is outside the Shorts window ({lo}-90s)"})
     if chk("black"):
         issues += _check_black(path)
     if chk("freeze"):

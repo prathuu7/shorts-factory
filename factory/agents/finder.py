@@ -12,7 +12,7 @@ from rich.console import Console
 
 from .. import db, insights, llm, notify, skills
 from ..config import cfg
-from ..utils import media
+from ..utils import hinglish, media, safety
 
 console = Console()
 
@@ -44,7 +44,8 @@ def find_candidates(source_url: str, max_clips: int = 5,
     if niche:
         # bias selection toward the buyer's niche without touching config
         title = f"{title}  [focus niche: {niche}]"
-    scored = _score_with_claude(title, transcript)[: max(1, int(max_clips))]
+    scored = [c for c in _score_with_claude(title, transcript)
+              if _is_clean(c, transcript)][: max(1, int(max_clips))]
     return [
         Candidate(
             start_s=float(c["start"]),
@@ -94,10 +95,19 @@ def find(url: str) -> int:
     video, title, channel = media.download(url)
     console.print(f"  ↳ {title}" + (f"  [dim]({channel})[/]" if channel else ""))
 
+    is_hindi = any(k in f"{channel} {url} {title}".lower() for k in [
+        "ranveer", "rajshamani", "beerbiceps", "figuringout", "allahbadia", "hindi"
+    ])
+    transcribe_lang = "hi" if is_hindi else cfg.get("finder.language")
     console.print("[bold cyan]FINDER[/] extracting audio + transcribing "
-                  f"(whisper={cfg.get('finder.whisper_model')})…")
+                  f"(whisper={cfg.get('finder.whisper_model')}, lang={transcribe_lang or 'auto'})…")
     audio = media.extract_audio(video)
-    transcript = media.transcribe(audio)
+    transcript = media.transcribe(audio, language=transcribe_lang)
+    if is_hindi:
+        for seg in transcript:
+            seg["text"] = hinglish.to_hinglish(seg.get("text", ""))
+            for w in seg.get("words", []):
+                w["word"] = hinglish.to_hinglish(w.get("word", ""))
     console.print(f"  ↳ {len(transcript)} segments")
 
     source_id = db.upsert_source(url, title, video, transcript, channel=channel)
@@ -170,6 +180,26 @@ def _niche_ok(clip: dict) -> bool:
     return True
 
 
+def _is_clean(clip: dict, transcript: list[dict]) -> bool:
+    """True if clip has zero curse words and is strictly under-18 safe."""
+    if not cfg.get("finder.clean_only", True):
+        return True
+    start_s = float(clip.get("start", 0))
+    end_s = float(clip.get("end", 0))
+    ok, issue = safety.is_clean_clip(
+        start=start_s,
+        end=end_s,
+        transcript=transcript,
+        title=clip.get("title", ""),
+        caption=clip.get("caption", ""),
+        reason=clip.get("reason", ""),
+    )
+    if not ok:
+        console.print(f"  [yellow]clean-filter: dropped clip '{str(clip.get('title', ''))[:35]}' — {issue}[/]")
+        return False
+    return True
+
+
 def _score_with_claude(title: str, transcript: list[dict]) -> list[dict]:
     f = cfg.finder
     schema = {
@@ -202,15 +232,13 @@ def _score_with_claude(title: str, transcript: list[dict]) -> list[dict]:
     if len(pieces) > 1:
         console.print(f"  [dim]long episode → scoring {len(pieces)} chunks[/]")
 
-    # The fallback brief for when the strict pass finds nothing. The free model is
-    # flaky and the strict drama-only brief can make it return an EMPTY list on a
-    # whole episode (a football-pundit show reads as "merely interesting"). A day
-    # with zero clips is the worst outcome, so we loosen up rather than post nothing.
+    # The fallback brief for when the strict pass finds nothing.
     relaxed_brief = (
+        "CRITICAL: 100% CLEAN & UNDER-18 SAFE ONLY. ZERO curse words, no swearing, no mature themes.\n"
         "Pick the 3 most engaging, self-contained moments for a short-form clip — "
-        "the bits most likely to stop someone scrolling: a strong opinion, a clash, "
-        "a surprising claim, a vivid story, a bold prediction, or a genuinely funny "
-        "beat. Favor emotion and stakes, but do NOT return an empty list — always "
+        "the bits most likely to stop someone scrolling: a strong opinion, mindset discipline, "
+        "a surprising claim, an inspiring story, a bold prediction, or a fascinating clean beat. "
+        "Favor emotion and stakes, but do NOT return an empty list — always "
         "return your best 3 even if nothing is sensational.")
 
     def _mk_prompt(pi: int, piece: list[dict], brief: str, insist: bool) -> str:
@@ -220,6 +248,12 @@ def _score_with_claude(title: str, transcript: list[dict]) -> list[dict]:
                     f"covering {piece[0]['start']:.0f}s–{piece[-1]['end']:.0f}s.)")
         must = ("\n- IMPORTANT: return your best picks — do NOT return an empty list."
                 if insist else "")
+        has_hindi = any(any('\u0900' <= c <= '\u097F' for c in seg.get('text', '')) for seg in piece)
+        lang_instruction = (
+            "- SCRIPT & LANGUAGE (ROMAN HINGLISH): Spoken dialogue is in Hindi/Hinglish. Write all hooks, titles, captions, and reasons in clean, conversational ROMAN HINGLISH (English alphabet, e.g. 'Yeh Galti Kabhi Mat Karna', 'Business Mindset Zaroori Hai'). Do NOT use Devanagari script."
+            if has_hindi else
+            "- SCRIPT & LANGUAGE (ENGLISH): Spoken dialogue is in English. Write all hooks, titles, captions, and reasons in punchy, viral English."
+        )
         return f"""You are a viral short-form video editor. The podcast is titled "{title}".{span}
 
 {skill_block}
@@ -228,6 +262,10 @@ Selection brief:
 
 Constraints:
 - Return at most {per_chunk} clips.{must}
+- MANDATORY ZERO CURSE WORDS & UNDER-18 SAFE: The spoken dialogue in the clip MUST BE 100% CLEAN.
+  Absolutely ZERO swearing, profanity, or vulgar language (no fuck, shit, bitch, ass, dick, etc.),
+  and NO 18+ adult themes. Any clip with curse words will be automatically rejected.
+{lang_instruction}
 - LENGTH IS A CREATIVE DECISION: hard platform bounds are {f.get('clip_min_seconds', 15)}-{f.get('clip_max_seconds', 90)}s,
   but within them the IDEA decides. Reason it out per clip: a tight shocking
   one-liner earns ~20s; a layered story earns 60-80s ONLY if every sentence
@@ -260,6 +298,11 @@ Call submit_clips with your picks, best first."""
                                            schema, max_tokens=4000)           # out
                     got = (result or {}).get("clips", [])
                     if got:
+                        for c in got:
+                            if c.get("title"):
+                                c["title"] = hinglish.to_hinglish(c["title"])
+                            if c.get("caption"):
+                                c["caption"] = hinglish.to_hinglish(c["caption"])
                         break
                 except Exception as ex:  # noqa: BLE001 - a failed try shouldn't kill the run
                     console.print(f"  [yellow]chunk {pi + 1} attempt failed: {ex}[/]")
@@ -270,11 +313,12 @@ Call submit_clips with your picks, best first."""
         return out
 
     clips = _score_pass(f.get("selection_brief", ""), insist=False)
-    clips = [c for c in clips if _niche_ok(c)]
+    clips = [c for c in clips if _niche_ok(c) and _is_clean(c, transcript)]
     if not clips:
-        console.print("  [yellow]0 clips on the strict pass — retrying with a "
-                      "relaxed brief so the day isn't empty[/]")
-        clips = [c for c in _score_pass(relaxed_brief, insist=True) if _niche_ok(c)]
+        console.print("  [yellow]0 clean clips on the strict pass — retrying with a "
+                      "relaxed clean brief so the day isn't empty[/]")
+        clips = [c for c in _score_pass(relaxed_brief, insist=True)
+                 if _niche_ok(c) and _is_clean(c, transcript)]
 
     clips.sort(key=lambda c: -float(c.get("score", 0)))
     return clips[:max_cand]

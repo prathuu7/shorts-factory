@@ -11,5 +11,5 @@ $env:Path = [System.Environment]::GetEnvironmentVariable("Path", "Machine") + ";
 New-Item -ItemType Directory -Force "$proj\logs" | Out-Null
 $log = "$proj\logs\daily_$(Get-Date -Format 'yyyy-MM-dd_HHmmss').log"
 
-& "$proj\.venv\Scripts\python.exe" run.py daily *>> $log
+& "$proj\.venv\Scripts\python.exe" tools/daily_20_pipeline.py *>> $log
 "Done. Log: $log"

@@ -114,8 +114,10 @@ def cmd_auto(url: str, assume_yes: bool = False):
     console.rule("[bold]Finishing review")
     finishing_editor.finish_all()
     finishing_editor.ensure_floor()   # never let the day go fully dark (salvage least-bad)
-    console.rule("[bold]Upload")
-    uploader.upload_all(assume_yes=assume_yes)
+    if cfg.get("uploader.schedule_mode", True):
+        uploader.schedule_day(assume_yes=assume_yes)
+    else:
+        uploader.upload_all(assume_yes=assume_yes)
     console.rule("[bold]Stats")
     manager.collect()
     manager.report()
@@ -142,36 +144,82 @@ def _rank_sources(sources: list[str]) -> list[str]:
     return ordered
 
 
-def _pick_source_video():
-    """Fresh, downloadable video from scheduler.sources (best-performing channel
-    first, skipping members-only/unavailable and already-processed). Falls back
-    to source_url."""
-    sources = cfg.get("scheduler.sources") or []
+def _is_hindi_source(channel: str, url: str) -> bool:
+    c = f"{channel} {url}".lower()
+    return any(k in c for k in ["ranveer", "rajshamani", "beerbiceps", "figuringout", "allahbadia"])
+
+
+def _last_source_language() -> str:
+    """Check language of the latest source video in factory.db."""
+    with db.conn() as c:
+        row = c.execute("SELECT url, channel FROM sources ORDER BY id DESC LIMIT 1").fetchone()
+        if not row:
+            return "english"
+        ch = row["channel"] or ""
+        u = row["url"] or ""
+        return "hindi" if _is_hindi_source(ch, u) else "english"
+
+
+def _next_turn_language() -> str:
+    """Alternates turn-by-turn: if previous was Hindi, next is English; if English, next is Hindi."""
+    last = _last_source_language()
+    return "english" if last == "hindi" else "hindi"
+
+
+def _pick_source_video(lang_override: str | None = None) -> str | None:
+    """Fresh, downloadable video from scheduler.sources.
+    If alternate_daily is enabled, rotates turn-by-turn between Hindi and English."""
+    alternate = cfg.get("scheduler.alternate_daily", True)
+    hindi_sources = cfg.get("scheduler.sources_hindi", [
+        "https://www.youtube.com/@RanveerAllahbadia/videos",
+        "https://www.youtube.com/@rajshamani/videos"
+    ])
+    english_sources = cfg.get("scheduler.sources_english", [
+        "https://www.youtube.com/@joerogan/videos",
+        "https://www.youtube.com/@TheDiaryOfACEO/videos"
+    ])
+
+    target_lang = None
+    if alternate:
+        target_lang = lang_override or _next_turn_language()
+        console.print(f"[bold cyan]Turn-by-turn Scheduler:[/] [bold yellow]{target_lang.upper()}[/] turn "
+                      f"(last processed was [dim]{_last_source_language()}[/])")
+        sources = hindi_sources if target_lang == "hindi" else english_sources
+    else:
+        sources = cfg.get("scheduler.sources") or []
+        if not sources:
+            s = cfg.get("scheduler.source_url", "")
+            sources = [s] if s else []
+
     if not sources:
-        s = cfg.get("scheduler.source_url", "")
-        sources = [s] if s else []
-    if not sources:
-        console.print("[red]Set scheduler.sources (channel/playlist URLs) in config.yaml.[/]")
+        console.print("[red]Set scheduler.sources in config.yaml.[/]")
         return None
+
     url = media.pick_next(_rank_sources(sources), skip_urls=db.processed_urls())
+    if not url and alternate:
+        other_lang = "english" if target_lang == "hindi" else "hindi"
+        console.print(f"[yellow]No fresh {target_lang} video found, falling back to {other_lang}...[/]")
+        sources = english_sources if target_lang == "hindi" else hindi_sources
+        url = media.pick_next(_rank_sources(sources), skip_urls=db.processed_urls())
+
     if not url:
         console.print("[yellow]No fresh downloadable video across the sources right now.[/]")
     return url
 
 
-def cmd_daily():
+def cmd_daily(lang_override: str | None = None):
     """Unattended scheduled run: trends → fresh video from sources → full pipeline."""
     console.rule("[bold]Trend Scout")
     trend_scout.scout()
     console.rule("[bold]Pick source video")
-    url = _pick_source_video()
+    url = _pick_source_video(lang_override=lang_override)
     if not url:
         return
     console.print(f"[green]New video:[/] {url}")
     cmd_auto(url, assume_yes=True)
 
 
-def cmd_produce():
+def cmd_produce(lang_override: str | None = None, force: bool = False):
     """Make the day's clips into the post queue (no posting). Scout → fresh video
     → top N clips rendered and left as 'edited' for staggered posting."""
     # Catch-up guard: PSF-Produce also fires at machine startup (the PC is often
@@ -182,15 +230,15 @@ def cmd_produce():
     from factory.agents.uploader import _taken_slots
     today = [t for t in _taken_slots()
              if t.date() == datetime.now().astimezone().date()]
-    if len(today) >= 2:
+    if not force and len(today) >= 2:
         console.print(f"[dim]produce: {len(today)} post(s) already scheduled for "
-                      f"today — day covered, skipping (catch-up guard).[/]")
+                      f"today — day covered, skipping (catch-up guard). Use --force to queue next day.[/]")
         return
     console.print(f"[dim]post queue has {len(db.clips_by_status('edited'))} clip(s) ready[/]")
     console.rule("[bold]Trend Scout")
     trend_scout.scout()
     console.rule("[bold]Pick source video")
-    url = _pick_source_video()
+    url = _pick_source_video(lang_override=lang_override)
     if not url:
         return
     console.print(f"[green]New video:[/] {url}")
@@ -273,10 +321,12 @@ def main(argv: list[str]):
         if not urls:
             console.print("[red]usage: run.py auto <youtube-url> [--yes][/]"); return
         cmd_auto(urls[0], assume_yes="--yes" in rest)
-    elif cmd == "daily":
-        cmd_daily()
+    lang_override = "hindi" if "--hindi" in rest else ("english" if "--english" in rest else None)
+    force = "--force" in rest
+    if cmd == "daily":
+        cmd_daily(lang_override=lang_override)
     elif cmd == "produce":
-        cmd_produce()
+        cmd_produce(lang_override=lang_override, force=force)
     elif cmd == "comments":
         community.engage()
     elif cmd == "digest":
