@@ -146,77 +146,9 @@ def sync_uploads_to_youtube(max_uploads: int = 20) -> int:
 
 def update_schedule_manifest():
     console.rule("[bold cyan]Step 3: Refresh Schedule Manifest[/]")
-    with db.conn() as c:
-        rows = c.execute("""
-            SELECT c.id, c.title, s.channel, s.url, c.rendered_path
-            FROM clips c
-            JOIN sources s ON c.source_id = s.id
-            WHERE c.status = 'edited' AND c.rendered_path IS NOT NULL
-            ORDER BY c.id ASC
-        """).fetchall()
-
-    if not rows:
-        console.print("[yellow]No edited clips in cache to manifest.[/]")
-        return
-
-    hindi_clips = [dict(r) for r in rows if is_hindi(r["channel"] or "", r["url"] or "", r["title"] or "")]
-    english_clips = [dict(r) for r in rows if not is_hindi(r["channel"] or "", r["url"] or "", r["title"] or "")]
-
-    # Find the next available schedule slot on YouTube
-    taken = set()
-    try:
-        taken = uploader._taken_slots()
-    except Exception:
-        pass
-
-    times = ["12:00", "18:00"]
-    future_slots = uploader._next_slots(len(rows) + 30, times, taken=taken)
-
-    # Alternate turn-by-turn: Full Day Hindi <-> Full Day English
-    manifest = []
-    h_i, e_i = 0, 0
-    slot_idx = 0
-    is_hindi_day = True
-
-    while (h_i < len(hindi_clips) or e_i < len(english_clips)) and slot_idx < len(future_slots):
-        day_batch = []
-        if is_hindi_day:
-            for _ in range(2):
-                if h_i < len(hindi_clips):
-                    day_batch.append((hindi_clips[h_i], "Hindi"))
-                    h_i += 1
-                elif e_i < len(english_clips):
-                    day_batch.append((english_clips[e_i], "English"))
-                    e_i += 1
-        else:
-            for _ in range(2):
-                if e_i < len(english_clips):
-                    day_batch.append((english_clips[e_i], "English"))
-                    e_i += 1
-                elif h_i < len(hindi_clips):
-                    day_batch.append((hindi_clips[h_i], "Hindi"))
-                    h_i += 1
-
-        for clip_item, lang in day_batch:
-            if slot_idx >= len(future_slots):
-                break
-            s_dt = future_slots[slot_idx]
-            slot_idx += 1
-            manifest.append({
-                "slot": s_dt.strftime("%Y-%m-%d %I:%M %p IST"),
-                "slot_iso": s_dt.isoformat(),
-                "clip_id": clip_item["id"],
-                "title": clip_item["title"],
-                "language": lang,
-                "channel": clip_item["channel"],
-                "file": clip_item["rendered_path"],
-            })
-
-        is_hindi_day = not is_hindi_day
-
-    manifest_file = ROOT / "schedule_manifest.json"
-    manifest_file.write_text(json.dumps(manifest, indent=2, ensure_ascii=False), encoding="utf-8")
-    console.print(f"[bold green]✓ Updated schedule_manifest.json with {len(manifest)} scheduled slots.[/]\n")
+    from tools.build_alternating_schedule import build_manifest
+    manifest = build_manifest()
+    console.print(f"[bold green]✓ Updated schedule_manifest.json with {len(manifest)} alternating slots.[/]\n")
 
 def run_daily_pipeline():
     console.rule("[bold magenta]PODCAST SHORTS FACTORY — DAILY 20/80 AUTOMATION PIPELINE[/]")
