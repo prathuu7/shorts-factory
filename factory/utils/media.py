@@ -129,6 +129,26 @@ def _audio_duration(audio_path: Path) -> float:
     return float(res.stdout.strip())
 
 
+def _patch_pyav_open() -> None:
+    """Older faster-whisper passes metadata_errors='ignore' to av.open, removed in PyAV 17+."""
+    import av
+    if getattr(av.open, "_psf_patched", False):
+        return
+    orig_open = av.open
+
+    def _safe_open(*args, **kwargs):
+        try:
+            return orig_open(*args, **kwargs)
+        except TypeError as exc:
+            if "metadata_errors" in str(exc) and "metadata_errors" in kwargs:
+                kwargs = {k: v for k, v in kwargs.items() if k != "metadata_errors"}
+                return orig_open(*args, **kwargs)
+            raise
+
+    _safe_open._psf_patched = True  # type: ignore[attr-defined]
+    av.open = _safe_open
+
+
 def transcribe(audio: Path, language: str | None = None) -> list[dict]:
     """Word-level transcript: [{start, end, text, words:[{start,end,word}]}]."""
     transcript_cache = audio.with_suffix(".transcript.json")
@@ -140,6 +160,7 @@ def transcribe(audio: Path, language: str | None = None) -> list[dict]:
         except Exception:
             pass
 
+    _patch_pyav_open()
     from faster_whisper import WhisperModel
 
     model_name = cfg.get("finder.whisper_model", "base")
