@@ -318,7 +318,7 @@ def _produce_courtroom_bucket(needed: int) -> int:
     audio_path = media.extract_audio(video_path)
     transcript = media.transcribe(audio_path)
 
-    src_id = db.add_source(url, title, str(video_path), transcript, channel=channel or "Court Unfiltered Daily")
+    src_id = db.upsert_source(url, title, str(video_path), transcript, channel=channel or "Court Unfiltered Daily")
     windows = _pick_courtroom_windows(transcript, max_windows=min(CLIPS_PER_SOURCE, max(1, needed)))
     if not windows:
         console.print("[yellow]No clean PG courtroom segments matched strict filter.[/]")
