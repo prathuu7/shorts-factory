@@ -108,15 +108,21 @@ def _youtube_credentials():
     from google.oauth2.credentials import Credentials
 
     token_path = ROOT / "youtube_token.json"
+    backup_path = ROOT / "youtube_token.json.bak"
     secrets = cfg.env("YOUTUBE_CLIENT_SECRETS", "client_secret.json")
 
     creds = None
-    if token_path.exists():
-        # Load with the token's OWN scopes — forcing YOUTUBE_SCOPES here makes
-        # the refresh demand scopes the stored token never granted
-        # (invalid_scope, broke posting on 2026-07-04). Upgraded scopes are
-        # only requested in the explicit consent flow below.
-        creds = Credentials.from_authorized_user_file(str(token_path))
+    for candidate in (token_path, backup_path):
+        if candidate.exists() and candidate.stat().st_size > 10:
+            try:
+                # Load with the token's OWN scopes — forcing YOUTUBE_SCOPES here makes
+                # the refresh demand scopes the stored token never granted
+                # (invalid_scope, broke posting on 2026-07-04). Upgraded scopes are
+                # only requested in the explicit consent flow below.
+                creds = Credentials.from_authorized_user_file(str(candidate))
+                break
+            except Exception:
+                creds = None
     if not creds or not creds.valid:
         if creds and creds.expired and creds.refresh_token:
             creds.refresh(Request())
@@ -127,7 +133,13 @@ def _youtube_credentials():
                     "docs/youtube-setup.md, then set YOUTUBE_CLIENT_SECRETS in .env.")
             flow = InstalledAppFlow.from_client_secrets_file(secrets, YOUTUBE_SCOPES)
             creds = flow.run_local_server(port=0)
-        token_path.write_text(creds.to_json())
+        payload = creds.to_json()
+        if payload and len(payload) > 10:
+            import os
+            tmp_path = ROOT / "youtube_token.json.tmp"
+            tmp_path.write_text(payload, encoding="utf-8")
+            os.replace(tmp_path, token_path)
+            backup_path.write_text(payload, encoding="utf-8")
     return creds
 
 

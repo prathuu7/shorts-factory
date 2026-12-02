@@ -315,6 +315,17 @@ def _produce_courtroom_bucket(needed: int) -> int:
     console.print(f"Source: {url}")
 
     video_path, title, channel = media.download(url)
+    bad_title_re = re.compile(
+        r"\b(hwid|spoofer|unban|fortnite|valorant|minecraft|gaming|concert|live\s+in|"
+        r"bigg\s+boss|knife|murder|shooting|gunshot|rape|assault|sex|paternity|dna|cheat)\b",
+        re.IGNORECASE,
+    )
+    if bad_title_re.search(title or ""):
+        console.print(f"[yellow]Skipping non-courtroom/off-policy title: {title}[/]")
+        db.upsert_source(url, title, "", [], channel=channel or "Skipped")
+        _cleanup_raw_source(video_path)
+        return 0
+
     audio_path = media.extract_audio(video_path)
     transcript = media.transcribe(audio_path)
 
@@ -364,7 +375,47 @@ def _produce_courtroom_bucket(needed: int) -> int:
     return created
 
 
+def _render_pending_approved() -> int:
+    """Finish any previously approved clips left unrendered across restarts."""
+    approved = db.clips_by_status("approved")
+    if not approved:
+        return 0
+    before = {c["id"] for c in db.clips_by_status("edited")}
+    editor.edit_all()
+    new_ids = [c["id"] for c in db.clips_by_status("edited") if c["id"] not in before]
+    if new_ids:
+        finishing_editor.finish_all(clip_ids=new_ids)
+    return len(new_ids)
+
+
+def _prune_stale_workdir() -> None:
+    """Remove stale source media files from workdir when no pending clips need them."""
+    with db.conn() as c:
+        needed_paths = {
+            Path(r[0]).stem
+            for r in c.execute(
+                """
+                SELECT DISTINCT s.video_path FROM sources s
+                JOIN clips cl ON cl.source_id = s.id
+                WHERE cl.status IN ('approved', 'candidate') AND s.video_path IS NOT NULL
+                """
+            ).fetchall()
+            if r[0]
+        }
+    for p in WORK.iterdir():
+        if not p.is_file():
+            continue
+        if p.suffix in (".mp4", ".webm", ".wav", ".mkv", ".part") and p.stem.split(".")[0] not in needed_paths:
+            try:
+                p.unlink()
+            except OSError:
+                pass
+
+
 def _run_production_pass(last_attempt: dict[str, float], force_produce: bool) -> None:
+    produced_total = _render_pending_approved()
+    _prune_stale_workdir()
+
     counts = _bucket_counts()
     console.print(
         f"[bold]Queue Status:[/] Courtroom={counts['courtroom']} | "
@@ -372,7 +423,6 @@ def _run_production_pass(last_attempt: dict[str, float], force_produce: bool) ->
     )
 
     now_ts = time.time()
-    produced_total = 0
 
     for bucket in ("courtroom", "hindi", "english"):
         need = TARGET_PER_BUCKET - counts[bucket]

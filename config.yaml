@@ -240,10 +240,9 @@ scheduler:
     - "https://www.youtube.com/@joerogan/videos"
     - "https://www.youtube.com/@TheDiaryOfACEO/videos"
   sources_courtroom:
-    - "https://www.youtube.com/@JudgeMathisTV/videos"
     - "https://www.youtube.com/@CaughtInProvidence/videos"
-    - "https://www.youtube.com/@AmericasCourtWithJudgeRoss/videos"
-    - "https://www.youtube.com/@DivorceCourt/videos"
+    - "https://www.youtube.com/@JudgeJudy/videos"
+    - "https://www.youtube.com/@JudgeMathis/videos"
 
 # How the agents talk to YOU: everything important lands in activity.md
 # (newest first), and toast: true also pops Windows notifications for posts,
