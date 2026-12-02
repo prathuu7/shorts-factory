@@ -413,8 +413,15 @@ def _prune_stale_workdir() -> None:
 
 
 def _run_production_pass(last_attempt: dict[str, float], force_produce: bool) -> None:
-    produced_total = _render_pending_approved()
-    _prune_stale_workdir()
+    produced_total = 0
+    try:
+        produced_total = _render_pending_approved()
+    except Exception as ex:
+        console.print(f"[red]Pending render error: {ex}[/]")
+    try:
+        _prune_stale_workdir()
+    except Exception as ex:
+        console.print(f"[yellow]Workdir prune warning: {ex}[/]")
 
     counts = _bucket_counts()
     console.print(

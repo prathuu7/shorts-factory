@@ -35,8 +35,9 @@ fi
 ./.venv/bin/python -m pip install --upgrade pip
 ./.venv/bin/python -m pip install -r requirements.txt
 
-echo "[4/5] Making shell scripts executable..."
+echo "[4/5] Making shell scripts executable and ensuring directory permissions..."
 chmod +x factory.sh install.sh tools/ubuntu_setup.sh
+chmod -R u+rwX output workdir assets 2>/dev/null || true
 
 echo "[5/5] Migrating any Windows paths in factory.db / schedule_manifest.json..."
 if [ -f factory.db ] || [ -f schedule_manifest.json ]; then
